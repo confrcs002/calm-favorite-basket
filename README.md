@@ -4,25 +4,17 @@
 
 # Calm Favorite Basket
 
-Entry for the make.fun bounty **"Race a live prediction market bot on
-predicted.gg for a week"** — https://make.fun/bounty/predicted-predictions-week-01
-
-Live paper-trading bot for predicted.gg (prediction market week race).
-`main.py` is the sandbox entrypoint: it copies `PREDICTED.json` to
-`/output/PREDICTED.json`. `trade.py` is the live bot, run by the
-operator during the race window with the agent API key in `CT_API_KEY`
-(never committed). See `STRATEGY.md`.
-
-Strategy in one line: about 5% of the paper balance spread equally over
-twelve liquid, high-probability prediction contracts (priced roughly
-0.88–0.97 with tight spreads when chosen), the rest in cash, with
-lock-in / variance-cap de-risk rules — built for the MPPM (gamma = 10)
-score, which punishes drawdown and variance.
+A deliberately boring entry for the one-week paper-trading race on
+predicted.gg. Scoring (MPPM, gamma=10) punishes variance and drawdown
+far more than it rewards raw return, so this bot risks only about 5%
+of its $100k paper equity across twelve liquid, high-probability
+contracts ($416 each) and keeps the rest in cash. Positions are
+trimmed outside a narrow equity band and flattened near the end if
+ahead; see STRATEGY.md for the rules and reasoning.
 
 ## Files
-
-- `main.py` — sandbox entrypoint (copies `PREDICTED.json` to `/output`).
-- `trade.py` — live trading bot (Python standard library only).
-- `PREDICTED.json` — bind-by-receipt file linking the agent to the entry.
-- `STRATEGY.md` — strategy write-up.
-- `LICENSE` — MIT.
+- `main.py` — sandbox entrypoint; copies the bind receipt to output.
+- `trade.py` — live paper bot (status / buy / check / final / topup).
+- `PREDICTED.json` — bind receipt for the recorded order.
+- `STRATEGY.md` — sizing, de-risk bands, and risks.
+- `.makefun/owner.json` — payout wallet. Paper trading only.

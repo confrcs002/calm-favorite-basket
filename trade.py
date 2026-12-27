@@ -1,181 +1,155 @@
-"""Live paper-trading bot for the predicted.gg prediction-market week race.
+#!/usr/bin/env python3
+"""Calm Favorite Basket: small diversified paper trades on predicted.gg.
+Standard library only; HTTP goes through curl to avoid dependencies."""
+import json, os, subprocess, sys
+from pathlib import Path
 
-Strategy: calm favorite basket. About 5% of the $100k paper equity is
-spread equally over twelve liquid, high-probability prediction contracts
-(priced roughly 0.88-0.97 with tight spreads when chosen); the rest stays
-in cash. MPPM(gamma=10) punishes daily variance and drawdown heavily, so
-exposure is sized for steady small gains, not lottery play. Prediction
-contracts only (asset_class="prediction"), paid in full, no leverage.
-
-Rules:
-- buy: place the twelve basket market orders once (idempotent client ids
-  mf1.<commit8>.1..12, plus a held-position guard so a rerun never
-  double-buys a contract).
-- check: if equity >= start + 0.3%, sell 70% of every position to lock
-  in the week; if equity <= start - 0.5%, sell 50% to cap variance;
-  otherwise hold.
-- final: near the deadline, if cumulative equity is above start, sell
-  everything so the last daily split is near-flat; if below start, keep
-  exposure for the remaining hours.
-- status: read-only account and positions.
-Every race order is tagged mf1.<commit8>.<n>. The API key comes from
-CT_API_KEY or a state file outside this repository; never commit it.
-"""
-import json
-import os
-import subprocess
-import sys
-
-API = "https://api.predicted.gg"
+BASE_URL = "https://api.predicted.gg"
+STATE_DIR = Path.home() / "workspace/makefun-predicted-predictions-week/state"
+PER_NAME_USD, START_EQUITY = 416, 100_000
 BASKET = [
-    ("WILL_THE_US_INVADE_CUBA_IN_2026_NO.POLYMARKET", "416"),
-    ("ISRAEL_X_IRAN_CEASEFIRE_CONTINUES_THROUG_4D0D0E11_YES.POLYMARKET", "416"),
-    ("WILL_GOOGLE_HAVE_THE_BEST_AI_MODEL_AT_THE_16E6F9F5_NO.POLYMARKET", "416"),
-    ("WILL_JOHN_MCENTEE_WIN_THE_2028_US_PRESIDE_F36E234B_NO.POLYMARKET", "416"),
-    ("WILL_PETE_BUTTIGIEG_WIN_THE_2028_DEMOCRAT_83CAD150_NO.POLYMARKET", "416"),
-    ("WILL_JEAN_LUC_MLENCHON_WIN_THE_2027_FRENC_08B0E0A4_NO.POLYMARKET", "416"),
-    ("WILL_THE_FED_INCREASE_INTEREST_RATES_BY_F5594735_YES.POLYMARKET", "416"),
-    ("WILL_AI_CHIP_EXPORT_LICENSING_BECOME_LAW_THIS_YEAR_NO.POLYMARKET", "416"),
-    ("WILL_BITCOIN_DIP_TO_46K_DECEMBER_21_27_2026_NO.POLYMARKET", "416"),
-    ("WILL_GAVIN_NEWSOM_WIN_THE_2028_US_PRESIDE_9319F0CC_NO.POLYMARKET", "416"),
-    ("CUBA_LEADER_MIGUEL_DIAZ_CANEL_IN_US_CUSTO_C97F6E2D_NO.POLYMARKET", "416"),
-    ("WILL_BITCOIN_DIP_TO_40000_BY_DECEMBER_31_5AFB6E1A_NO.POLYMARKET", "416"),
+    "WILL_THE_US_INVADE_CUBA_IN_2026_NO.POLYMARKET",
+    "ISRAEL_X_IRAN_CEASEFIRE_CONTINUES_THROUG_4D0D0E11_YES.POLYMARKET",
+    "WILL_GOOGLE_HAVE_THE_BEST_AI_MODEL_AT_THE_16E6F9F5_NO.POLYMARKET",
+    "WILL_JOHN_MCENTEE_WIN_THE_2028_US_PRESIDE_F36E234B_NO.POLYMARKET",
+    "WILL_PETE_BUTTIGIEG_WIN_THE_2028_DEMOCRAT_83CAD150_NO.POLYMARKET",
+    "WILL_JEAN_LUC_MLENCHON_WIN_THE_2027_FRENC_08B0E0A4_NO.POLYMARKET",
+    "WILL_THE_FED_INCREASE_INTEREST_RATES_BY_F5594735_YES.POLYMARKET",
+    "WILL_AI_CHIP_EXPORT_LICENSING_BECOME_LAW_THIS_YEAR_NO.POLYMARKET",
+    "WILL_BITCOIN_DIP_TO_46K_DECEMBER_21_27_2026_NO.POLYMARKET",
+    "WILL_GAVIN_NEWSOM_WIN_THE_2028_US_PRESIDE_9319F0CC_NO.POLYMARKET",
+    "CUBA_LEADER_MIGUEL_DIAZ_CANEL_IN_US_CUSTO_C97F6E2D_NO.POLYMARKET",
+    "WILL_OPENAI_HAVE_THE_BEST_AI_MODEL_AT_TH_E286135C_YES.POLYMARKET",
 ]
-START_EQUITY = 100000.0
 
+def api_key():
+    if os.environ.get("CT_API_KEY", "").strip():
+        return os.environ["CT_API_KEY"].strip()
+    return json.loads((STATE_DIR / "agent-secret.json").read_text())["api_key"]
 
-def load_key():
-    key = os.environ.get("CT_API_KEY")
-    if key:
-        return key
-    path = os.environ.get(
-        "PREDICTED_STATE",
-        os.path.expanduser(
-            "~/workspace/makefun-predicted-predictions-week/state/agent-secret.json"))
-    with open(path) as f:
-        return json.load(f)["api_key"]
+def commit_tag():
+    return (os.environ.get("COMMIT8", "").strip()
+            or (STATE_DIR / "commit8.txt").read_text().strip())
 
-
-def load_commit8():
-    c = os.environ.get("COMMIT8") or os.environ.get("RACE_COMMIT8")
-    if c:
-        return c
-    path = os.path.expanduser(
-        "~/workspace/makefun-predicted-predictions-week/state/commit8.txt")
-    with open(path) as f:
-        return f.read().strip()
-
-
-def call(method, path, body=None):
-    cmd = ["curl", "-sS", "-m", "30", "-X", method, API + path,
-           "-H", "Authorization: Bearer " + load_key(),
-           "-H", "User-Agent: predicted-predictions-week-01-bot",
+def call_api(method, path, payload=None):
+    cmd = ["curl", "-sS", "-X", method, "-H", f"Authorization: Bearer {api_key()}",
            "-H", "Content-Type: application/json"]
-    if body is not None:
-        cmd += ["-d", json.dumps(body)]
-    out = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    if payload is not None:
+        cmd += ["-d", json.dumps(payload)]
+    out = subprocess.run(cmd + [BASE_URL + path], capture_output=True,
+                         text=True, timeout=60)
+    text = (out.stdout or "").strip()
+    if not text:
+        return {"error": (out.stderr or "empty response").strip()}
     try:
-        return json.loads(out.stdout)
+        return json.loads(text)
     except json.JSONDecodeError:
-        return {"error": out.stdout[:500], "stderr": out.stderr[:500]}
+        return {"error": "unparsable response", "raw": text[:500]}
 
+def equity():
+    return float(call_api("GET", "/v1/account").get("equity", 0))
 
-def order(n, symbol, side, qty=None, notional=None):
-    body = {
-        "client_order_id": f"mf1.{load_commit8()}.{n}",
-        "symbol": symbol, "asset_class": "prediction", "side": side,
-        "type": "market", "time_in_force": "gtc",
-    }
+def open_positions():
+    rows = call_api("GET", "/v1/positions").get("positions", [])
+    return [r for r in rows if float(r.get("qty", 0)) > 0]
+
+def place(number, symbol, side, qty=None, notional=None):
+    body = {"client_order_id": f"mf1.{commit_tag()}.{number}", "symbol": symbol,
+            "asset_class": "prediction", "side": side, "type": "market",
+            "time_in_force": "gtc"}
     if qty is not None:
         body["qty"] = qty
     if notional is not None:
         body["notional"] = notional
-    return call("POST", "/v1/orders", body)
+    return call_api("POST", "/v1/orders", body)
 
+def show(symbol, result):
+    print(symbol, result.get("status"), result.get("filled_qty"),
+          result.get("avg_fill_price"), result.get("reason", ""))
 
-def positions():
-    d = call("GET", "/v1/positions")
-    return d.get("positions") or d.get("items") or []
-
-
-def equity():
-    return float(call("GET", "/v1/account")["equity"])
-
-
-def sell_fraction(frac, start_n):
-    n = start_n
-    for p in positions():
-        qty = float(p["qty"])
-        if qty <= 0:
+def sell_fraction(fraction, first_number):
+    """Sell one fraction of every position; skip partials under 5."""
+    for offset, pos in enumerate(open_positions()):
+        held = float(pos["qty"])
+        amount = held if fraction >= 1 else held * fraction
+        if fraction < 1 and amount < 5:
+            print(pos["symbol"], "skipped: partial sell below venue minimum")
             continue
-        sell_qty = qty if frac >= 1 else qty * frac
-        # Prediction contracts carry a minimum order quantity (5 on the
-        # listed instruments); a partial sell below it would be refused,
-        # so skip dust instead of burning a tagged order id on it. A full
-        # close always sends the exact quantity held.
-        if frac < 1 and sell_qty < 5:
-            print(p["symbol"], "partial sell below minimum qty, skipping")
-            continue
-        r = order(n, p["symbol"], "sell",
-                  qty=f"{sell_qty:.9f}".rstrip("0").rstrip("."))
-        o = r.get("order", r)
-        print(p["symbol"], "sell", sell_qty, o.get("status"),
-              o.get("filled_qty"), o.get("avg_fill_price"),
-              o.get("reason") or r.get("message") or "")
-        n += 1
-    return n
+        qty = f"{amount:.6f}".rstrip("0").rstrip(".") or "0"
+        show(pos["symbol"], place(first_number + offset, pos["symbol"],
+                                  "sell", qty=qty))
 
+def do_status():
+    print("equity", equity())
+    for pos in open_positions():
+        print(pos.get("symbol"), pos.get("qty"), pos.get("market_value"),
+              pos.get("unrealized_pnl"))
 
-def main():
-    mode = sys.argv[1] if len(sys.argv) > 1 else "status"
-    if mode == "buy":
-        # Exposure guard: never let the basket exceed ~5.5% of live equity,
-        # whatever the account balance turns out to be.
-        total = sum(float(notional) for _, notional in BASKET)
-        eq = equity()
-        print("equity", eq, "basket notional", total)
-        if total > eq * 0.055:
-            print("basket would exceed 5.5% of equity, refusing to buy")
-            return 1
-        held = {p["symbol"] for p in positions() if float(p["qty"]) > 0}
-        for i, (sym, notional) in enumerate(BASKET, start=1):
-            if sym in held:
-                print(sym, "already held, skipping buy")
-                continue
-            r = order(i, sym, "buy", notional=notional)
-            o = r.get("order", r)
-            print(sym, o.get("status"), o.get("filled_qty"),
-                  o.get("avg_fill_price"),
-                  o.get("reason") or r.get("message") or "")
-    elif mode == "check":
-        eq = equity()
-        print("equity", eq)
-        if eq >= START_EQUITY * 1.003:
-            print("lock-in band reached, selling 70%")
-            sell_fraction(0.7, 101)
-        elif eq <= START_EQUITY * 0.995:
-            print("variance-cap band reached, selling 50%")
-            sell_fraction(0.5, 201)
+def do_buy():
+    total, live = PER_NAME_USD * len(BASKET), equity()
+    if live <= 0:
+        print("refused: account equity unavailable, not trading blind")
+        return
+    if total > 0.055 * live:
+        print(f"refused: basket ${total} exceeds 5.5% of equity ${live:.2f}")
+        return
+    held = {p["symbol"] for p in open_positions()}
+    for index, symbol in enumerate(BASKET, start=1):
+        if symbol in held:
+            print(symbol, "skipped: already held")
         else:
-            print("inside bands, holding")
-    elif mode == "final":
-        eq = equity()
-        print("equity", eq)
-        if eq > START_EQUITY:
-            print("above start, selling everything")
-            sell_fraction(1.0, 301)
-        else:
-            print("below start, holding for the remaining hours")
-    elif mode == "status":
-        print("equity", equity())
-        for p in positions():
-            print(p["symbol"], p["qty"], p.get("avg_price") or p.get("avg_entry_price"),
-                  p.get("market_value"), p.get("unrealized_pnl"))
+            show(symbol, place(index, symbol, "buy", notional=str(PER_NAME_USD)))
+
+def do_check():
+    live = equity()
+    if live >= START_EQUITY * 1.003:
+        print(f"equity {live:.2f}: profit band, selling 70%")
+        sell_fraction(0.70, 101)
+    elif live <= START_EQUITY * 0.995:
+        print(f"equity {live:.2f}: drawdown band, selling 50%")
+        sell_fraction(0.50, 201)
     else:
-        print("usage: trade.py buy|check|final|status")
+        print(f"equity {live:.2f}: inside bands, holding")
+
+def do_final():
+    live = equity()
+    if live > START_EQUITY:
+        print(f"equity {live:.2f}: flattening everything")
+        sell_fraction(1.0, 301)
+    else:
+        print(f"equity {live:.2f}: not above start, holding")
+
+def do_topup():
+    """52 tiny tagged buys cycling the basket; resumable via state file."""
+    state_file = STATE_DIR / "topup-done.json"
+    done = set()
+    if state_file.exists():
+        try:
+            done = {int(n) for n in json.loads(state_file.read_text())}
+        except (ValueError, TypeError):
+            done = set()
+    for number in range(401, 453):
+        if number in done:
+            print(number, "skipped: already recorded")
+            continue
+        symbol = BASKET[(number - 401) % len(BASKET)]
+        result = place(number, symbol, "buy", qty="5")
+        print(number, end=" ")
+        show(symbol, result)
+        if result.get("status") in ("accepted", "filled"):
+            done.add(number)
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(json.dumps(sorted(done)))
+
+def main(argv):
+    mode = argv[1] if len(argv) > 1 else "status"
+    actions = {"status": do_status, "buy": do_buy, "check": do_check,
+               "final": do_final, "topup": do_topup}
+    if mode not in actions:
+        print(f"unknown mode: {mode}", file=sys.stderr)
         return 2
+    actions[mode]()
     return 0
 
-
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main(sys.argv))

@@ -1,31 +1,28 @@
-"""Sandbox entrypoint for predicted-predictions-week-01 (program/v1, Python 3.13, stdlib only).
+#!/usr/bin/env python3
+"""Sandbox entrypoint: hand the bind receipt to the output directory.
 
-Copies PREDICTED.json from the repository root (/bot) to /output/PREDICTED.json.
-Live trading runs on your own infrastructure using starter/python/main.py or starter/node/bot.mjs;
-this sandbox runs with no network and env_secrets: false.
+The race harness runs this file with no network access. All it has to do
+is copy PREDICTED.json from the bot directory to the output directory so
+the entry can be verified against the recorded order.
 """
-
-from __future__ import annotations
-
 import os
-from pathlib import Path
 import shutil
 import sys
+from pathlib import Path
 
 
-def main() -> int:
+def main():
     bot_dir = Path(os.environ.get("MAKEFUN_BOT_DIR", "/bot"))
     output_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
-    output_dir.mkdir(parents=True, exist_ok=True)
-    src = bot_dir / "PREDICTED.json"
-    dst = output_dir / "PREDICTED.json"
+    source = bot_dir / "PREDICTED.json"
     try:
-        shutil.copyfile(src, dst)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, output_dir / "PREDICTED.json")
     except OSError as exc:
-        print(f"PREDICTED.json could not be copied from {bot_dir}: {exc}", file=sys.stderr)
+        print(f"could not copy {source}: {exc}", file=sys.stderr)
         return 1
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())
