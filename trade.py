@@ -50,7 +50,8 @@ def equity():
     return float(call_api("GET", "/v1/account").get("equity", 0))
 
 def open_positions():
-    rows = call_api("GET", "/v1/positions").get("positions", [])
+    data = call_api("GET", "/v1/positions")
+    rows = data.get("positions") or data.get("items") or []
     return [r for r in rows if float(r.get("qty", 0)) > 0]
 
 def place(number, symbol, side, qty=None, notional=None):
@@ -61,7 +62,8 @@ def place(number, symbol, side, qty=None, notional=None):
         body["qty"] = qty
     if notional is not None:
         body["notional"] = notional
-    return call_api("POST", "/v1/orders", body)
+    result = call_api("POST", "/v1/orders", body)
+    return result.get("order", result)
 
 def show(symbol, result):
     print(symbol, result.get("status"), result.get("filled_qty"),
